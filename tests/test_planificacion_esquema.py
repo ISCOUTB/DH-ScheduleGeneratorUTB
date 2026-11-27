@@ -130,6 +130,8 @@ def test_las_fechas_llevan_zona_horaria(conn):
         ("plan_estudiante", "updated_at"): "timestamp with time zone",
         ("plan_estudiante", "preferencias_actualizadas"): "timestamp with time zone",
         ("plan_materia", "agregada"): "timestamp with time zone",
+        ("opcion_horario", "created_at"): "timestamp with time zone",
+        ("opcion_horario", "updated_at"): "timestamp with time zone",
     }
 
 
