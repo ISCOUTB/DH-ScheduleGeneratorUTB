@@ -25,14 +25,14 @@ Ninguna contraseña va en el repositorio ni en este documento.
 
 ## Ensayo en TEST
 
-4. Volcado: `bash scripts/migracion/02_volcado.sh` deja en `~/migracion/` el
+5. Volcado: `bash scripts/migracion/02_volcado.sh` deja en `~/migracion/` el
    `.sql.gz`, su sha256 y el conteo de filas.
-5. Isaac carga el volcado en la base de TEST y después las tablas nuevas:
+6. Isaac carga el volcado en la base de TEST y después las tablas nuevas:
    ```bash
    gunzip -c generador_AAAAMMDD-HHMM.sql.gz | psql "host=<host test> dbname=utbapp user=asistencia_app sslmode=require"
    psql "host=<host test> dbname=utbapp user=asistencia_app sslmode=require" -f docs/sql/planificacion_opciones.sql
    ```
-6. Verificación: con las variables `PGHOST`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`
+7. Verificación: con las variables `PGHOST`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`
    puestas en la terminal, `bash scripts/migracion/03_verificar_destino.sh conteo_origen_AAAAMMDD-HHMM.txt`.
    Debe decir «OK».
 
@@ -40,29 +40,29 @@ Ninguna contraseña va en el repositorio ni en este documento.
 
 Hacerlo a una hora con poco uso: lo que se guarde entre el volcado y el cambio se pierde.
 
-7. Volcado definitivo: `bash scripts/migracion/02_volcado.sh`.
-8. Isaac lo carga en producción, corre `docs/sql/planificacion_opciones.sql` y se
-   verifica con `03_verificar_destino.sh` (paso 6, contra producción).
-9. En `backend/.env` del servidor se guarda una copia del `DATABASE_URL` actual y se
+8. Volcado definitivo: `bash scripts/migracion/02_volcado.sh`.
+9. Isaac lo carga en producción, corre `docs/sql/planificacion_opciones.sql` y se
+   verifica con `03_verificar_destino.sh` (paso 7, contra producción).
+10. En `backend/.env` del servidor se guarda una copia del `DATABASE_URL` actual y se
    cambia por el de Azure, con `?sslmode=require` al final.
-10. Reiniciar **el backend y el actualizador** (el actualizador copia las variables al
+11. Reiniciar **el backend y el actualizador** (el actualizador copia las variables al
     arrancar; si no se reinicia seguiría escribiendo en la base vieja):
     ```bash
     docker compose up -d --build backend cron-updater
     ```
-11. Comprobar:
+12. Comprobar:
     - `curl -s https://<dominio>/api/term` responde.
     - `docker compose logs --tail=50 backend cron-updater` sin errores de conexión.
     - A los 10 minutos el actualizador corrió contra Azure (`docker compose logs cron-updater`).
     - El primer respaldo (cada 4 h) aparece en `./data/snapshots`.
     - Desde la app: abrir «Arma tu horario ideal», armar un horario y ver que el
       subtítulo pasa a «Guardado».
-12. El contenedor `db` viejo queda encendido unos días como respaldo; se apaga
+13. El contenedor `db` viejo queda encendido unos días como respaldo; se apaga
     (`docker compose stop db`) cuando todo esté confirmado.
 
 ## Volver atrás
 
-Restaurar el `DATABASE_URL` anterior en `backend/.env` y repetir el paso 10. Lo guardado
+Restaurar el `DATABASE_URL` anterior en `backend/.env` y repetir el paso 11. Lo guardado
 en Azure después del cambio no vuelve solo a la base vieja.
 
 ## Avisos
