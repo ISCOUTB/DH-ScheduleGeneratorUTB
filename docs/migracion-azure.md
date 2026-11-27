@@ -13,9 +13,14 @@ Ninguna contraseña va en el repositorio ni en este documento.
    o más nueva). Con esa versión se construye el contenedor de scripts para que el
    respaldo de cada 4 horas (`backup.py`, con `pg_dump`) no falle:
    `docker compose build --build-arg PG_CLIENT_MAJOR=<versión> cron-updater initial-data`.
-2. **Revisión en el servidor:** `bash scripts/migracion/01_previo.sh` (espacio en disco,
+2. **Acceso desde el servidor.** Isaac permite en el firewall de Azure la IP pública
+   del servidor del generador y confirma un nombre de host que se resuelva desde fuera
+   de la red de la UTB (desde un equipo externo el nombre de TEST no resolvió). Prueba
+   en el servidor, sin escribir la contraseña en el comando:
+   `docker run --rm -it postgres:17-alpine psql "host=<host> dbname=utbapp user=asistencia_app sslmode=require" -c "select version();"`.
+3. **Revisión en el servidor:** `bash scripts/migracion/01_previo.sh` (espacio en disco,
    versiones y filas por tabla; no cambia nada).
-3. **Rama desplegable.** `feature/planificacion-opciones` (rutas de horarios, tablas
+4. **Rama desplegable.** `feature/planificacion-opciones` (rutas de horarios, tablas
    nuevas y estos scripts) subida, revisada y fusionada.
 
 ## Ensayo en TEST
