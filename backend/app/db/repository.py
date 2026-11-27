@@ -1144,3 +1144,206 @@ def replace_student_plan(usuario_id: int, periodo_id: int, codigos: List[str], m
     finally:
         cursor.close()
         conn.close()
+
+
+# --- Horarios («opciones») del plan ----------------------------------------------
+
+
+class OptionEquivalentSubjects(Exception):
+    """Un horario trae dos códigos de la misma materia (equivalentes)."""
+
+    def __init__(self, opcion_id: str, codigo_a: str, codigo_b: str):
+        super().__init__(f"{opcion_id}: {codigo_a}, {codigo_b}")
+        self.opcion_id = opcion_id
+        self.codigo_a = codigo_a
+        self.codigo_b = codigo_b
+
+
+class OptionOverCreditLimit(Exception):
+    """Un horario suma más créditos que el tope."""
+
+    def __init__(self, opcion_id: str, total: Decimal):
+        super().__init__(f"{opcion_id}: {total}")
+        self.opcion_id = opcion_id
+        self.total = total
+
+
+def get_student_options(usuario_id: int, periodo_id: int) -> Dict[str, Any]:
+    """Los horarios del estudiante, en su orden: `{updated_at, options}`; cada
+    uno `{id, subjects, preferred, why, blocks}` (`why` None si no lo respondió;
+    clases por día y hora). Sin horarios, `updated_at` es None y `options` está
+    vacío."""
+    conn = get_db_connection()
+    cursor = conn.cursor(row_factory=psycopg.rows.dict_row)
+    try:
+        cursor.execute(
+            """
+            SELECT oh.id, oh.opcion_id, oh.preferida, oh.por_que, oh.updated_at
+            FROM plan_estudiante pe
+            JOIN opcion_horario oh ON oh.plan_id = pe.id
+            WHERE pe.usuario_id = %s AND pe.periodo_id = %s
+            ORDER BY oh.posicion
+            """,
+            (usuario_id, periodo_id),
+        )
+        opciones = cursor.fetchall()
+        if not opciones:
+            return {"updated_at": None, "options": []}
+        ids = [o["id"] for o in opciones]
+        cursor.execute(
+            """
+            SELECT om.opcion, m.codigo
+            FROM opcion_materia om JOIN materia_planificable m ON m.id = om.materia_id
+            WHERE om.opcion = ANY(%s)
+            ORDER BY om.opcion, om.posicion
+            """,
+            (ids,),
+        )
+        materias: Dict[int, List[str]] = {i: [] for i in ids}
+        for fila in cursor.fetchall():
+            materias[fila["opcion"]].append(fila["codigo"])
+        cursor.execute(
+            """
+            SELECT oc.opcion, m.codigo, oc.tipo, oc.dia, oc.hora_inicio, oc.horas
+            FROM opcion_clase oc JOIN materia_planificable m ON m.id = oc.materia_id
+            WHERE oc.opcion = ANY(%s)
+            ORDER BY oc.opcion, oc.dia, oc.hora_inicio
+            """,
+            (ids,),
+        )
+        clases: Dict[int, List[Dict[str, Any]]] = {i: [] for i in ids}
+        for fila in cursor.fetchall():
+            clases[fila["opcion"]].append(
+                {
+                    "code": fila["codigo"],
+                    "kind": fila["tipo"],
+                    "day": fila["dia"],
+                    "start": fila["hora_inicio"],
+                    "hours": fila["horas"],
+                }
+            )
+        return {
+            "updated_at": max(o["updated_at"] for o in opciones),
+            "options": [
+                {
+                    "id": o["opcion_id"],
+                    "subjects": materias[o["id"]],
+                    "preferred": o["preferida"],
+                    "why": o["por_que"],
+                    "blocks": clases[o["id"]],
+                }
+                for o in opciones
+            ],
+        }
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def replace_student_options(
+    usuario_id: int, periodo_id: int, opciones: List[Dict[str, Any]], max_creditos: int
+) -> None:
+    """Valida contra la lista del período y reemplaza todos los horarios del
+    estudiante por `opciones` (ya revisadas en forma: ver la ruta), en una sola
+    transacción:
+
+    1. bloquea la fila de su plan (la crea vacía si no tiene);
+    2. revisa que el período se pueda editar (`PlanningTermNotEditable`);
+    3. revisa que cada código esté activo en la lista o ya esté en el plan o en
+       sus horarios (`PlanSubjectsNotInList`);
+    4. por horario, que no haya dos códigos de la misma materia
+       (`OptionEquivalentSubjects`) ni más de `max_creditos`
+       (`OptionOverCreditLimit`; sin créditos cuenta 0).
+
+    Cada opción es `{id, subjects, preferred, why, blocks}`. Si algo no pasa, no
+    queda nada a medias (ni el plan vacío)."""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        plan_id = _bloquear_plan(cursor, usuario_id, periodo_id)
+        _exigir_periodo_editable(cursor, periodo_id)
+        codigos = sorted({c for o in opciones for c in o["subjects"]})
+        cursor.execute(
+            """
+            SELECT codigo, id, creditos, activa
+            FROM materia_planificable
+            WHERE periodo_id = %s AND codigo = ANY(%s)
+            """,
+            (periodo_id, codigos),
+        )
+        materias = {codigo: (id_, creditos, activa) for codigo, id_, creditos, activa in cursor.fetchall()}
+        cursor.execute(
+            """
+            SELECT m.codigo FROM plan_materia pm
+            JOIN materia_planificable m ON m.id = pm.materia_id
+            WHERE pm.plan_id = %s
+            UNION
+            SELECT m.codigo FROM opcion_horario oh
+            JOIN opcion_materia om ON om.opcion = oh.id
+            JOIN materia_planificable m ON m.id = om.materia_id
+            WHERE oh.plan_id = %s
+            """,
+            (plan_id, plan_id),
+        )
+        ya_estaban = {fila[0] for fila in cursor.fetchall()}
+        fuera = [c for c in codigos if c not in materias or (not materias[c][2] and c not in ya_estaban)]
+        if fuera:
+            raise PlanSubjectsNotInList(fuera)
+
+        for opcion in opciones:
+            codigos_opcion = opcion["subjects"]
+            ids = [materias[c][0] for c in codigos_opcion]
+            cursor.execute(
+                """
+                SELECT materia_a_id, materia_b_id FROM equivalencia_materia
+                WHERE periodo_id = %s AND materia_a_id = ANY(%s) AND materia_b_id = ANY(%s)
+                """,
+                (periodo_id, ids, ids),
+            )
+            pares = cursor.fetchall()
+            if pares:
+                posicion = {id_: i for i, id_ in enumerate(ids)}
+                a, b = sorted(min(pares, key=lambda p: max(posicion[p[0]], posicion[p[1]])), key=posicion.get)
+                raise OptionEquivalentSubjects(opcion["id"], codigos_opcion[posicion[a]], codigos_opcion[posicion[b]])
+            total = sum((materias[c][1] or Decimal(0) for c in codigos_opcion), Decimal(0))
+            if total > max_creditos:
+                raise OptionOverCreditLimit(opcion["id"], total)
+
+        cursor.execute("DELETE FROM opcion_horario WHERE plan_id = %s", (plan_id,))
+        for posicion, opcion in enumerate(opciones):
+            cursor.execute(
+                """
+                INSERT INTO opcion_horario (plan_id, opcion_id, posicion, preferida, por_que)
+                VALUES (%s, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                (plan_id, opcion["id"], posicion, opcion["preferred"], opcion["why"]),
+            )
+            opcion_pk = cursor.fetchone()[0]
+            for orden, codigo in enumerate(opcion["subjects"]):
+                cursor.execute(
+                    "INSERT INTO opcion_materia (opcion, materia_id, posicion) VALUES (%s, %s, %s)",
+                    (opcion_pk, materias[codigo][0], orden),
+                )
+            for bloque in opcion["blocks"]:
+                cursor.execute(
+                    """
+                    INSERT INTO opcion_clase (opcion, materia_id, tipo, dia, hora_inicio, horas)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        opcion_pk,
+                        materias[bloque["code"]][0],
+                        bloque["kind"],
+                        bloque["day"],
+                        bloque["start"],
+                        bloque["hours"],
+                    ),
+                )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        cursor.close()
+        conn.close()

@@ -283,3 +283,197 @@ async def put_preferences(term: str, body: PreferencesRequest, user: dict = Depe
     except repository.PlanningTermNotEditable:
         raise _no_editable(periodo)
     return _preferencias(periodo, guardadas)
+
+
+# --- Horarios («opciones») ------------------------------------------------------
+
+# Reglas de la app: hasta 5 horarios, clases de lunes (1) a sábado (6), de 7:00
+# a 21:00, y el mismo tope de créditos del plan por horario.
+MAX_OPTIONS = 5
+MAX_WHY = 300
+MAX_OPTION_ID = 64
+BLOCK_KINDS = ("theory", "lab")
+FIRST_DAY, LAST_DAY = 1, 6
+FIRST_HOUR, END_HOUR = 7, 21
+
+
+class OptionBlockRequest(BaseModel):
+    code: str
+    kind: str
+    day: int
+    start: int
+    hours: int
+
+
+class OptionRequest(BaseModel):
+    id: str
+    subjects: List[str]
+    preferred: bool = False
+    why: Optional[str] = None
+    blocks: List[OptionBlockRequest] = []
+
+
+class OptionsRequest(BaseModel):
+    options: List[OptionRequest]
+
+
+def _opciones_respuesta(
+    periodo: Dict[str, Any], guardadas: Dict[str, Any]
+) -> Dict[str, Any]:
+    opciones = []
+    for o in guardadas["options"]:
+        opcion: Dict[str, Any] = {
+            "id": o["id"],
+            "subjects": o["subjects"],
+            "preferred": o["preferred"],
+        }
+        if o["why"]:
+            opcion["why"] = o["why"]
+        opcion["blocks"] = o["blocks"]
+        opciones.append(opcion)
+    return {
+        "term": periodo["periodo"],
+        "editable": bool(periodo["editable"]),
+        "updatedAt": _iso(guardadas["updated_at"]),
+        "options": opciones,
+    }
+
+
+def _validar_opciones(body: OptionsRequest) -> List[Dict[str, Any]]:
+    """Las opciones de `body` ya limpias, o la excepción de lo que no cumple.
+
+    400 con lo mal formado o repetido (ids, códigos, tope de horarios); 422 con
+    lo que rompe una regla del horario (preferido, `why`, clases fuera del
+    horario, códigos que no son del horario, clases que se montan). Lo que se
+    revisa contra la lista de materias (códigos, equivalentes, créditos) lo
+    hace el guardado, dentro de su transacción."""
+    if len(body.options) > MAX_OPTIONS:
+        raise HTTPException(status_code=400, detail=f"Hay como máximo {MAX_OPTIONS} horarios.")
+    limpias: List[Dict[str, Any]] = []
+    ids: set[str] = set()
+    for opcion in body.options:
+        opcion_id = opcion.id.strip()
+        if not opcion_id or len(opcion_id) > MAX_OPTION_ID:
+            raise HTTPException(
+                status_code=400,
+                detail=f"El id de un horario va de 1 a {MAX_OPTION_ID} caracteres.",
+            )
+        if opcion_id in ids:
+            raise HTTPException(status_code=400, detail=f"El horario {opcion_id} está repetido.")
+        ids.add(opcion_id)
+
+        materias = [c.strip() for c in opcion.subjects]
+        if any(not c for c in materias):
+            raise HTTPException(status_code=400, detail=f"El horario {opcion_id} tiene un código vacío.")
+        if len(materias) > MAX_PLAN_SUBJECTS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Un horario tiene como máximo {MAX_PLAN_SUBJECTS} materias.",
+            )
+        for codigo in set(materias):
+            if materias.count(codigo) > 1:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"La materia {codigo} está repetida en el horario {opcion_id}.",
+                )
+
+        por_que = (opcion.why or "").strip() or None
+        if por_que is not None and len(por_que) > MAX_WHY:
+            raise HTTPException(
+                status_code=422,
+                detail=f"El porqué del horario {opcion_id} pasa de {MAX_WHY} caracteres.",
+            )
+
+        bloques: List[Dict[str, Any]] = []
+        for b in opcion.blocks:
+            codigo = b.code.strip()
+            if b.kind not in BLOCK_KINDS:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"El tipo de clase {b.kind} no existe: usa {' o '.join(BLOCK_KINDS)}.",
+                )
+            if not FIRST_DAY <= b.day <= LAST_DAY:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Las clases van de lunes a sábado (día {b.day} en {codigo}).",
+                )
+            if b.hours < 1 or b.start < FIRST_HOUR or b.start + b.hours > END_HOUR:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Las clases van de {FIRST_HOUR}:00 a {END_HOUR}:00 ({codigo}, {b.start}:00 por {b.hours} h).",
+                )
+            if codigo not in materias:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"La clase de {codigo} no es de una materia del horario {opcion_id}.",
+                )
+            bloques.append({"code": codigo, "kind": b.kind, "day": b.day, "start": b.start, "hours": b.hours})
+        # Dos clases del mismo día no se montan (sus horas son [inicio, inicio + horas)).
+        for i, a in enumerate(bloques):
+            for b in bloques[i + 1 :]:
+                if a["day"] == b["day"] and a["start"] < b["start"] + b["hours"] and b["start"] < a["start"] + a["hours"]:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"En el horario {opcion_id}, {a['code']} y {b['code']} se montan el mismo día.",
+                    )
+        limpias.append(
+            {"id": opcion_id, "subjects": materias, "preferred": opcion.preferred, "why": por_que, "blocks": bloques}
+        )
+
+    preferidas = sum(1 for o in limpias if o["preferred"])
+    if limpias and preferidas != 1:
+        raise HTTPException(
+            status_code=422,
+            detail="Un solo horario va como preferido.",
+        )
+    return limpias
+
+
+@router.get("/{term}/options")
+async def get_options(term: str, user: dict = Depends(require_user)):
+    """Los horarios de quien tiene la sesión, en su orden; 404 si no tiene."""
+    uid = _user_id(user)
+    periodo = await _periodo(term)
+    guardadas = await run_in_threadpool(repository.get_student_options, uid, periodo["id"])
+    if not guardadas["options"]:
+        raise HTTPException(status_code=404, detail="No hay horarios guardados en este período.")
+    return _opciones_respuesta(periodo, guardadas)
+
+
+@router.put("/{term}/options")
+async def put_options(term: str, body: OptionsRequest, user: dict = Depends(require_user)):
+    """Reemplaza todos los horarios de quien tiene la sesión y los devuelve como
+    el GET (con la lista vacía, los borra; el GET da 404 después).
+
+    Revisa el período abierto (409), la forma de los horarios (400/422, ver
+    `_validar_opciones`) y, dentro de la transacción del guardado, las materias
+    de la lista, los equivalentes y hasta 20 créditos por horario (422). Un
+    guardado rechazado no deja nada a medias. Repetirlo no cambia el resultado."""
+    uid = _user_id(user)
+    periodo = await _periodo(term)
+    if not periodo["editable"]:
+        raise _no_editable(periodo)
+    opciones = _validar_opciones(body)
+    try:
+        await run_in_threadpool(
+            repository.replace_student_options, uid, periodo["id"], opciones, MAX_PLAN_CREDITS
+        )
+    except repository.PlanningTermNotEditable:
+        raise _no_editable(periodo)
+    except repository.PlanSubjectsNotInList as e:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Estas materias no están en la lista de {periodo['etiqueta']}: {', '.join(e.codigos)}.",
+        )
+    except repository.OptionEquivalentSubjects as e:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{e.codigo_a} y {e.codigo_b} son la misma materia: deja solo una en el horario {e.opcion_id}.",
+        )
+    except repository.OptionOverCreditLimit as e:
+        raise HTTPException(
+            status_code=422,
+            detail=f"El horario {e.opcion_id} pasa del tope de {MAX_PLAN_CREDITS} créditos ({_numero(e.total)}).",
+        )
+    guardadas = await run_in_threadpool(repository.get_student_options, uid, periodo["id"])
+    return _opciones_respuesta(periodo, guardadas)

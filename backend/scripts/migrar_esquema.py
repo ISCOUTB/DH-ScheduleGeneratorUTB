@@ -256,6 +256,54 @@ HAVING COUNT(DISTINCT pe.usuario_id) >= 10;
 """
 
 
+# Los horarios («opciones») de cada plan. Lo mismo que la sección «Horarios» de
+# init.sql, sin los OWNER (la migración corre con el rol de la aplicación).
+_DDL_OPCIONES = """
+-- Horarios («opciones») que el estudiante arma para un período (la app móvil,
+-- sección 10 de su solicitud de cambio): hasta 5 por plan, uno preferido, cada
+-- uno con sus materias y sus clases (bloques de día y hora, lunes a sábado de
+-- 7:00 a 21:00). `por_que` es texto libre y personal: no hay vista agregada de
+-- él (Ley 1581 de 2012).
+CREATE TABLE IF NOT EXISTS public.opcion_horario (
+    id SERIAL PRIMARY KEY,
+    plan_id INTEGER NOT NULL REFERENCES public.plan_estudiante(id) ON DELETE CASCADE,
+    opcion_id VARCHAR(64) NOT NULL,  -- id que genera la app
+    posicion SMALLINT NOT NULL CHECK (posicion BETWEEN 0 AND 4),
+    preferida BOOLEAN NOT NULL DEFAULT FALSE,
+    por_que VARCHAR(300),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    UNIQUE (plan_id, opcion_id),
+    UNIQUE (plan_id, posicion)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_opcion_horario_preferida
+    ON public.opcion_horario(plan_id) WHERE preferida;
+
+CREATE TABLE IF NOT EXISTS public.opcion_materia (
+    opcion INTEGER NOT NULL REFERENCES public.opcion_horario(id) ON DELETE CASCADE,
+    materia_id INTEGER NOT NULL REFERENCES public.materia_planificable(id),
+    posicion SMALLINT NOT NULL,
+    PRIMARY KEY (opcion, materia_id)
+);
+
+CREATE TABLE IF NOT EXISTS public.opcion_clase (
+    id SERIAL PRIMARY KEY,
+    opcion INTEGER NOT NULL REFERENCES public.opcion_horario(id) ON DELETE CASCADE,
+    materia_id INTEGER NOT NULL REFERENCES public.materia_planificable(id),
+    tipo VARCHAR(6) NOT NULL CHECK (tipo IN ('theory', 'lab')),
+    dia SMALLINT NOT NULL CHECK (dia BETWEEN 1 AND 6),  -- 1 lunes … 6 sábado
+    hora_inicio SMALLINT NOT NULL CHECK (hora_inicio BETWEEN 7 AND 20),
+    horas SMALLINT NOT NULL CHECK (horas >= 1),
+    CHECK (hora_inicio + horas <= 21),
+    UNIQUE (opcion, dia, hora_inicio)
+);
+
+CREATE INDEX IF NOT EXISTS idx_opcion_materia_materia ON public.opcion_materia(materia_id);
+CREATE INDEX IF NOT EXISTS idx_opcion_clase_materia ON public.opcion_clase(materia_id);
+"""
+
+
 def _crear_tablas_planificacion(conn: psycopg.Connection) -> None:
     """Crea las tablas de la planificación del período siguiente si no existen
     (HU #380 de la app): la lista de materias, sus equivalencias y el plan de
@@ -270,6 +318,7 @@ def _crear_tablas_planificacion(conn: psycopg.Connection) -> None:
     cursor = conn.cursor()
     try:
         cursor.execute(_DDL_PLANIFICACION)
+        cursor.execute(_DDL_OPCIONES)
         conn.commit()
     finally:
         cursor.close()

@@ -11,7 +11,11 @@ lista de materias que el estudiante puede agregar y el plan de cada uno.
 - el plan guarda las preferencias (jornadas, días libres y motivos, vacías
   por defecto) y cuándo se respondieron (NULL si nunca);
 - las vistas de demanda y de preferencias no muestran conteos de menos de 10
-  estudiantes.
+  estudiantes;
+- los horarios («opciones») de cada plan: hasta 5 por plan y uno solo
+  preferido, sus materias y sus clases (lunes a sábado, de 7:00 a 21:00, sin
+  repetir el mismo inicio); `init.sql` y la migración los crean igual, y la
+  migración se puede correr dos veces; no hay vista que agregue el porqué.
 
 Necesita un PostgreSQL de prueba en `DH_TEST_DATABASE_URL` (fixture `bd` de
 conftest.py); sin la variable, se omiten.
@@ -27,10 +31,14 @@ psycopg = pytest.importorskip("psycopg")
 TABLAS = [
     "equivalencia_materia",
     "materia_planificable",
+    "opcion_clase",
+    "opcion_horario",
+    "opcion_materia",
     "periodo_planificacion",
     "plan_estudiante",
     "plan_materia",
 ]
+TABLAS_OPCIONES = ["opcion_clase", "opcion_materia", "opcion_horario"]
 
 
 @pytest.fixture
@@ -148,7 +156,7 @@ def test_la_migracion_crea_lo_mismo_que_init_sql_y_se_repite(conn, monkeypatch):
     # Una base de producción de antes: sin las tablas nuevas.
     conn.execute("DROP VIEW demanda_planificacion")
     conn.execute("DROP VIEW preferencias_planificacion")
-    for tabla in ["plan_materia", "plan_estudiante", "equivalencia_materia", "materia_planificable", "periodo_planificacion"]:
+    for tabla in TABLAS_OPCIONES + ["plan_materia", "plan_estudiante", "equivalencia_materia", "materia_planificable", "periodo_planificacion"]:
         conn.execute(f"DROP TABLE {tabla}")
     assert _columnas(conn) == []
 
@@ -275,3 +283,103 @@ def test_las_preferencias_no_muestran_menos_de_10_estudiantes(conn):
         "SELECT periodo, pregunta, valor, estudiantes FROM preferencias_planificacion ORDER BY pregunta, valor"
     ).fetchall()
     assert filas == [("202710", "dia_libre", "Sábado", 10), ("202710", "jornada", "night", 10)]
+
+
+def _opcion(c, plan, opcion_id="a", posicion=0, preferida=False, por_que=None):
+    return c.execute(
+        "INSERT INTO opcion_horario (plan_id, opcion_id, posicion, preferida, por_que) "
+        "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (plan, opcion_id, posicion, preferida, por_que),
+    ).fetchone()[0]
+
+
+def _clase(c, opcion, materia, dia=1, inicio=7, horas=2, tipo="theory"):
+    c.execute(
+        "INSERT INTO opcion_clase (opcion, materia_id, tipo, dia, hora_inicio, horas) "
+        "VALUES (%s, %s, %s, %s, %s, %s)",
+        (opcion, materia, tipo, dia, inicio, horas),
+    )
+
+
+def _plan_con_materia(c):
+    periodo = _periodo(c)
+    materia = _materia(c, periodo, "CBAS-M03A")
+    plan = _plan(c, _usuario(c, 1), periodo, [materia])
+    return plan, materia
+
+
+def test_la_migracion_crea_las_tablas_de_horarios_y_se_repite(conn, monkeypatch):
+    esperado = [f for f in _columnas(conn) if f[0] in TABLAS_OPCIONES]
+    assert esperado
+    for tabla in TABLAS_OPCIONES:
+        conn.execute(f"DROP TABLE {tabla}")
+    assert [f for f in _columnas(conn) if f[0] in TABLAS_OPCIONES] == []
+
+    _migrar(monkeypatch)
+    _migrar(monkeypatch)  # idempotente
+    assert [f for f in _columnas(conn) if f[0] in TABLAS_OPCIONES] == esperado
+    # Las mismas reglas que en init.sql: un solo preferido por plan.
+    plan, _ = _plan_con_materia(conn)
+    _opcion(conn, plan, "a", 0, preferida=True)
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        _opcion(conn, plan, "b", 1, preferida=True)
+
+
+def test_reglas_de_los_horarios(conn):
+    plan, materia = _plan_con_materia(conn)
+    opcion = _opcion(conn, plan, "a", 0, preferida=True, por_que="Trabajo")
+    # El id de la app y la posición no se repiten en un plan; el preferido es uno.
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        _opcion(conn, plan, "a", 1)
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        _opcion(conn, plan, "b", 0)
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        _opcion(conn, plan, "b", 1, preferida=True)
+    _opcion(conn, plan, "b", 1)
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _opcion(conn, plan, "c", 5)  # hasta 5: posiciones 0 a 4
+    with pytest.raises(psycopg.errors.StringDataRightTruncation):
+        _opcion(conn, plan, "d", 2, por_que="x" * 301)
+
+    conn.execute("INSERT INTO opcion_materia (opcion, materia_id, posicion) VALUES (%s, %s, 0)", (opcion, materia))
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        conn.execute("INSERT INTO opcion_materia (opcion, materia_id, posicion) VALUES (%s, %s, 1)", (opcion, materia))
+
+    _clase(conn, opcion, materia, dia=6, inicio=19, horas=2)  # termina a las 21
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        _clase(conn, opcion, materia, dia=6, inicio=19, horas=1)
+    for malas in (
+        {"dia": 0}, {"dia": 7}, {"inicio": 6}, {"inicio": 21}, {"horas": 0},
+        {"inicio": 20, "horas": 2}, {"tipo": "other"},
+    ):
+        with pytest.raises(psycopg.errors.CheckViolation):
+            _clase(conn, opcion, materia, **{"dia": 2, **malas})
+
+
+def test_borrar_el_plan_o_la_cuenta_borra_sus_horarios(conn):
+    plan, materia = _plan_con_materia(conn)
+    opcion = _opcion(conn, plan, "a", 0, preferida=True)
+    conn.execute("INSERT INTO opcion_materia (opcion, materia_id, posicion) VALUES (%s, %s, 0)", (opcion, materia))
+    _clase(conn, opcion, materia)
+    conn.execute("DELETE FROM usuario")
+    for tabla in ["plan_estudiante"] + TABLAS_OPCIONES:
+        assert conn.execute(f"SELECT COUNT(*) FROM {tabla}").fetchone()[0] == 0, tabla
+
+
+def test_el_porque_no_sale_en_ninguna_vista(conn):
+    vistas = conn.execute(
+        "SELECT viewname, definition FROM pg_views WHERE schemaname = 'public'"
+    ).fetchall()
+    assert vistas  # las de demanda y preferencias
+    for nombre, definicion in vistas:
+        assert "por_que" not in definicion and "opcion_horario" not in definicion, nombre
+
+
+def test_el_script_para_el_dba_crea_lo_mismo(conn):
+    esperado = [f for f in _columnas(conn) if f[0] in TABLAS_OPCIONES]
+    for tabla in TABLAS_OPCIONES:
+        conn.execute(f"DROP TABLE {tabla}")
+    script = (RAIZ / "docs" / "sql" / "planificacion_opciones.sql").read_text(encoding="utf-8")
+    conn.execute(script)
+    conn.execute(script)  # idempotente
+    assert [f for f in _columnas(conn) if f[0] in TABLAS_OPCIONES] == esperado
