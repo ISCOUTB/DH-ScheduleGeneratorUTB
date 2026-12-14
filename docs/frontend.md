@@ -161,6 +161,10 @@ Cuando el backend devuelve 0 horarios manda un `diagnosis` explicando por qué (
 - `ScheduleProvider.isBlockedByConflict`: con materias agregadas y 0 horarios, `addSubject` rechaza agregar más. No es solo UX: garantiza que el estado anterior siempre fue satisfacible, que es la invariante que permite señalar culpables (RFC §3). Se desbloquea solo, porque quitar una materia o relajar un filtro regenera al instante.
 - `home_screen._handleAddSubject` decide si la materia entró comparando la **cantidad de materias antes/después**, no por el texto del mensaje: `addSubject` devuelve tanto rechazos como avisos de una materia que sí entró, y distinguirlos con `contains` hacía que cualquier rechazo no contemplado terminara anunciando "Materia agregada" sin haberla agregado.
 
+### Período actual (en ScheduleProvider)
+- `loadCurrentTerm()`: al entrar, `HomeScreen` consulta `GET /api/term` (pública, sin sesión) y guarda el `CURRENT_TERM` del servidor en `currentTerm`.
+- `SubjectsPanel` muestra ese período con `formatTermLabel` (`utils/term_utils.dart`): `202620` → `2026-2P`, `202710` → `2027-1P`. Mientras no carga no muestra nada. La etiqueta **no está escrita en el código**: para cambiar de semestre basta con actualizar `CURRENT_TERM` en `backend/.env`.
+
 ### Favoritos (en ScheduleProvider)
 Gestión de horarios destacados:
 - `loadFavorites()` / `loadFavoriteTerms()`: Carga favoritos y términos del usuario desde el backend

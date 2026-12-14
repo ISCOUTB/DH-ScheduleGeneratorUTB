@@ -224,6 +224,26 @@ class ApiService {
     }
   }
 
+  /// Obtiene el período actual de la oferta (`CURRENT_TERM`) desde la ruta
+  /// pública GET /api/term, p. ej. `"202710"`. No pide sesión.
+  Future<String> getCurrentTerm() async {
+    final url = Uri.parse('$_baseUrl/api/term');
+    final client = _createClient();
+
+    try {
+      final response = await client.get(url);
+
+      if (response.statusCode == 200) {
+        final data = json.decode(utf8.decode(response.bodyBytes));
+        return data['currentTerm'] as String;
+      } else {
+        throw Exception('Error del servidor: ${response.statusCode}');
+      }
+    } finally {
+      client.close();
+    }
+  }
+
   /// Obtiene los términos disponibles con favoritos + el término actual.
   Future<Map<String, dynamic>> getFavoriteTerms() async {
     final url = Uri.parse('$_baseUrl/api/favorites/terms');

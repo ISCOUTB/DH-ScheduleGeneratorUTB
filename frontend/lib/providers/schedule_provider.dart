@@ -989,6 +989,18 @@ class ScheduleProvider extends ChangeNotifier {
     return _curSig.contains(computeSignature(schedule));
   }
 
+  /// Carga el período actual desde la ruta pública GET /api/term (sin sesión),
+  /// para mostrarlo sobre la lista de materias aunque no se haya iniciado
+  /// sesión. Es el mismo `CURRENT_TERM` que devuelve /api/favorites/terms.
+  Future<void> loadCurrentTerm() async {
+    try {
+      _currentTerm = await _apiService.getCurrentTerm();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Error cargando el período actual: $e');
+    }
+  }
+
   /// Carga los términos disponibles desde el servidor.
   Future<void> loadFavoriteTerms() async {
     try {
