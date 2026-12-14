@@ -3,6 +3,7 @@ import '../config/constants.dart';
 import '../models/custom_course.dart';
 import '../models/subject.dart';
 import '../utils/credit_utils.dart';
+import '../utils/term_utils.dart';
 
 /// Un panel que muestra las materias seleccionadas y el conteo de créditos.
 ///
@@ -57,6 +58,10 @@ class SubjectsPanel extends StatelessWidget {
   /// Determina si se debe usar el layout para móvil.
   final bool isMobileLayout;
 
+  /// Período actual de la oferta en código de Banner (p. ej. `202710`), de
+  /// GET /api/term. Vacío hasta que carga: entonces no se muestra etiqueta.
+  final String currentTerm;
+
   const SubjectsPanel({
     Key? key,
     required this.isFullExpandedView,
@@ -75,6 +80,7 @@ class SubjectsPanel extends StatelessWidget {
     required this.onRemoveSubject,
     required this.isExpandedView,
     this.isMobileLayout = false,
+    this.currentTerm = '',
   }) : super(key: key);
 
   @override
@@ -86,6 +92,17 @@ class SubjectsPanel extends StatelessWidget {
       return _buildDesktopLayout();
     }
   }
+
+  /// Etiqueta del período sobre la lista de materias (p. ej. `2027-1P`),
+  /// calculada a partir de [currentTerm].
+  Widget _buildTermLabel() => Text(
+        formatTermLabel(currentTerm),
+        style: const TextStyle(
+          fontSize: 16,
+          fontWeight: FontWeight.w600,
+          color: Colors.black54,
+        ),
+      );
 
   /// Construye el layout de escritorio (panel lateral colapsable).
   Widget _buildDesktopLayout() {
@@ -109,9 +126,7 @@ class SubjectsPanel extends StatelessWidget {
         children: [
           Row(
             children: [
-              const Text("2026-2P",
-                  style: TextStyle(
-                      fontSize: 16, fontWeight: FontWeight.w600, color: Colors.black54)),
+              _buildTermLabel(),
               const Spacer(),
               _headerCustomAviso(),
             ],
@@ -209,9 +224,7 @@ class SubjectsPanel extends StatelessWidget {
       children: [
         Row(
           children: [
-            const Text("2026-2P",
-                style: TextStyle(
-                    fontSize: 16, fontWeight: FontWeight.w600, color: Colors.black54)),
+            _buildTermLabel(),
             const Spacer(),
             _headerCustomAviso(),
           ],

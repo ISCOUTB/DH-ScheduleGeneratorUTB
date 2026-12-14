@@ -79,6 +79,7 @@ class _HomeScreenState extends State<HomeScreen> {
       // Cargar materias, favoritos y cursos personalizados usando el provider
       final provider = context.read<ScheduleProvider>();
       provider.loadAllSubjects();
+      provider.loadCurrentTerm();
       provider.loadFavorites();
       provider.loadCustomCourses();
     });
@@ -855,6 +856,7 @@ class _HomeScreenState extends State<HomeScreen> {
             onAddSubject: () => provider.setSearchOpen(true),
             onOpenCustomCourses: () => CustomCoursesPanel.show(context),
             customCoursesCount: provider.customCoursesCount,
+            currentTerm: provider.currentTerm,
             customCoursesByKey: provider.customCoursesByKey,
             onToggleCustomCourse: provider.toggleCustomCourse,
             onToggleExpandView: () => provider.toggleExpandedView(),
@@ -1012,6 +1014,7 @@ class _HomeScreenState extends State<HomeScreen> {
               onAddSubject: () => provider.setSearchOpen(true),
             onOpenCustomCourses: () => CustomCoursesPanel.show(context),
             customCoursesCount: provider.customCoursesCount,
+            currentTerm: provider.currentTerm,
             customCoursesByKey: provider.customCoursesByKey,
             onToggleCustomCourse: provider.toggleCustomCourse,
               onToggleExpandView: () => provider.toggleExpandedView(),
